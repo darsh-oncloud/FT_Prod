@@ -32,8 +32,8 @@ define(['N/search', 'N/https', 'N/runtime', 'N/crypto', 'N/encode', 'N/log'],
 function(search, https, runtime, crypto, encode, log) {
 
     /* ─── CONFIG ───────────────────────────────────────────── */
-    var JWT_SECRET     = 'your-secret-key-min-32-chars-long!!'; // same value as the other Suitelets
-    var ALLOWED_ORIGIN = 'https://yourcompany.com';
+    var JWT_SECRET     = 'S9EXzfpzB2MI+BbpRHZFMdALgSU8POz/6UWsbSHh'; // same value as the other Suitelets
+    var ALLOWED_ORIGIN = 'https://ui5zqcevk4lmd7g72rky357gj40joamj.lambda-url.us-east-2.on.aws/';
 
     // Multi-select field on the Purchase Order listing its related Sales Orders
     var PO_RELATED_SO_FIELD = 'custbody_related_sales_orders';  // <-- your field ID
