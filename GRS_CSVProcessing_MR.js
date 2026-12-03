@@ -744,7 +744,9 @@ define(['N/file', 'N/log', 'N/record', 'N/search', 'N/format', 'N/runtime', 'N/t
                         filters: [
                             buildSailComboFilter(chunk),
                             'AND',
-                            ['isinactive', 'is', 'F']
+                            ['isinactive', 'is', 'F'],
+                            'AND', 
+                            ['custrecord_ft_sail_end_date', 'isempty', '']
                         ],
                         columns
                     });
@@ -759,13 +761,29 @@ define(['N/file', 'N/log', 'N/record', 'N/search', 'N/format', 'N/runtime', 'N/t
 
                         const fusionValue = result.getValue({ name: SAIL_RECORD_FUSION_WAREHOUSE_FIELD });
 
+                        // MABD day: prefer the display text (e.g. "7" or "Saturday") because a
+                        // List/Record field's getValue() returns the option's internal id, which
+                        // may not match the day number shown on the record.
+                        const mabdRawValue = result.getValue({ name: SAIL_RECORD_MABD_DOW_FIELD });
+                        let mabdRawText = null;
+                        try {
+                            mabdRawText = result.getText({ name: SAIL_RECORD_MABD_DOW_FIELD });
+                        } catch (e) {
+                            mabdRawText = null; // not a select field - fall back to the value
+                        }
+                        const mabdDow = sailMabdValueToJsDow(mabdRawText || mabdRawValue);
+                        if (mabdDow === null) {
+                            log.audit('lookupSailRecords - MABD day not recognised',
+                                `Sail ${result.id}: text "${mabdRawText}", value "${mabdRawValue}" - default Friday will be used`);
+                        }
+
                         const sail = {
                             id: result.id,
                             name: String(result.getValue({ name: 'name' }) || '').trim(),
                             poolId: result.getValue({ name: SAIL_RECORD_POOL_FIELD }) || null,
                             fusionWarehouse: fusionValue,
                             fusionWarehouseText: result.getText({ name: SAIL_RECORD_FUSION_WAREHOUSE_FIELD }) || fusionValue,
-                            mabdDow: sailMabdValueToJsDow(result.getValue({ name: SAIL_RECORD_MABD_DOW_FIELD }))
+                            mabdDow: mabdDow
                         };
 
                         tokens.forEach((token) => {
@@ -899,9 +917,20 @@ define(['N/file', 'N/log', 'N/record', 'N/search', 'N/format', 'N/runtime', 'N/t
             return d;
         }
 
-        /** Sail custrecord_ft_wmsail_mabd (1=Sun...7=Sat) -> JS getDay() (0=Sun...6=Sat). */
+        /**
+         * Sail custrecord_ft_wmsail_mabd -> JS getDay() (0=Sun...6=Sat).
+         * Accepts a day number (1=Sun...7=Sat, e.g. "7") or a day name
+         * (e.g. "Saturday", "Sat"). Returns null if it can't be recognised.
+         */
         function sailMabdValueToJsDow(sailMabdValue) {
-            const n = parseInt(sailMabdValue, 10);
+            const s = String(sailMabdValue == null ? '' : sailMabdValue).trim().toLowerCase();
+            if (!s) return null;
+
+            const dayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+            const byName = dayNames.findIndex((d) => s.indexOf(d) === 0);
+            if (byName !== -1) return byName;
+
+            const n = parseInt(s, 10);
             if (!n || n < 1 || n > 7) return null;
             return n - 1;
         }
