@@ -36,7 +36,7 @@ define(['N/file', 'N/log', 'N/query'],
         // HARD-CODED SETTINGS - edit these
         // =========================================================================
         // Only records CREATED on this one day are checked, as 'YYYY-MM-DD'.
-        const CREATED_DATE = '2026-11-01';
+        const CREATED_DATE = '2026-11-02';
 
         const OUTPUT_FOLDER_ID = 2077055;      // where the CSV is saved
         const GRS_PENDING_FOLDER_ID = 2736865; // never write here - the GRS import MR reads it
