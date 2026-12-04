@@ -34,9 +34,11 @@
 define(['N/file', 'N/log', 'N/runtime', 'N/format'],
     (file, log, runtime, format) => {
 
-        const DEFAULT_OUTPUT_FOLDER_ID = -15; // SuiteScripts
+        const DEFAULT_OUTPUT_FOLDER_ID = 2077055; // SuiteScripts
         const GRS_PENDING_FOLDER_ID = 2736865; // never write here - the GRS import MR reads it
-
+        const AUDIT_YEAR = 2026;
+        const AUDIT_MONTH = 9;
+      
         // Column order of the SuiteQL SELECT below - keep both in sync.
         const COLUMNS = [
             { key: 'id',               header: 'INTERNAL_ID' },
@@ -116,6 +118,7 @@ define(['N/file', 'N/log', 'N/runtime', 'N/format'],
                     JOIN customrecord_ft_walmart_saildates_dcloc s
                           ON s.id = g.custrecord_sail_record
                     WHERE g.created >= {{FROM_DATE}}
+                      AND g.created < {{TO_DATE}}
                       AND g.custrecord_ft_quedns_reqid IS NULL
                       AND g.custrecord_ft_mabd IS NOT NULL
                       AND s.custrecord_ft_wmsail_mabd IS NOT NULL
@@ -128,27 +131,54 @@ define(['N/file', 'N/log', 'N/runtime', 'N/format'],
         // =========================================================================
         // getInputData - run the SuiteQL query (M/R pages through all results)
         // =========================================================================
-        const getInputData = () => {
-            const script = runtime.getCurrentScript();
-            const fromParam = script.getParameter({ name: 'custscript_grs_adjfix_from_date' });
+        // const getInputData = () => {
+        //     const script = runtime.getCurrentScript();
+        //     const fromParam = script.getParameter({ name: 'custscript_grs_adjfix_from_date' });
 
-            let sql;
-            const params = [];
-            if (fromParam) {
-                const d = fromParam instanceof Date ? fromParam
-                    : format.parse({ value: fromParam, type: format.Type.DATE });
-                const mm = String(d.getMonth() + 1).padStart(2, '0');
-                const dd = String(d.getDate()).padStart(2, '0');
-                sql = SQL.replace('{{FROM_DATE}}', "TO_DATE(?, 'MM/DD/YYYY')");
-                params.push(`${mm}/${dd}/${d.getFullYear()}`);
-                log.audit('getInputData', `Records created on/after ${params[0]}`);
-            } else {
-                sql = SQL.replace('{{FROM_DATE}}', 'ADD_MONTHS(TRUNC(SYSDATE), -3)');
-                log.audit('getInputData', 'Records created in the last 3 months');
-            }
+        //     let sql;
+        //     const params = [];
+        //     if (fromParam) {
+        //         const d = fromParam instanceof Date ? fromParam
+        //             : format.parse({ value: fromParam, type: format.Type.DATE });
+        //         const mm = String(d.getMonth() + 1).padStart(2, '0');
+        //         const dd = String(d.getDate()).padStart(2, '0');
+        //         sql = SQL.replace('{{FROM_DATE}}', "TO_DATE(?, 'MM/DD/YYYY')");
+        //         params.push(`${mm}/${dd}/${d.getFullYear()}`);
+        //         log.audit('getInputData', `Records created on/after ${params[0]}`);
+        //     } else {
+        //         sql = SQL.replace('{{FROM_DATE}}', 'ADD_MONTHS(TRUNC(SYSDATE), -3)');
+        //         log.audit('getInputData', 'Records created in the last 3 months');
+        //     }
 
-            return { type: 'suiteql', query: sql, params };
-        };
+        //     return { type: 'suiteql', query: sql, params };
+        // };
+
+const getInputData = () => {
+
+    const month = String(AUDIT_MONTH).padStart(2, '0');
+    const nextDate = new Date(AUDIT_YEAR, AUDIT_MONTH, 1);
+
+    const fromDate = `${AUDIT_YEAR}-${month}-01`;
+
+    const toDate = `${nextDate.getFullYear()}-${String(
+        nextDate.getMonth() + 1
+    ).padStart(2, '0')}-01`;
+
+    const sql = SQL
+        .replace('{{FROM_DATE}}', "TO_DATE(?, 'YYYY-MM-DD')")
+        .replace('{{TO_DATE}}', "TO_DATE(?, 'YYYY-MM-DD')");
+
+    log.audit('GRS Audit Month', {
+        fromDate: fromDate,
+        toDate: toDate
+    });
+
+    return {
+        type: 'suiteql',
+        query: sql,
+        params: [fromDate, toDate]
+    };
+};
 
         // =========================================================================
         // map - one invocation per wrong record: shape the row + classify the issue
