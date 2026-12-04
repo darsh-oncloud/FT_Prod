@@ -26,6 +26,8 @@
  * No script parameters are used.
  *
  * Output folder: OUTPUT_FOLDER_ID below. Never the GRS Pending folder.
+ * If the CSV would be over ~9 MB it is split into _part1, _part2, ... files,
+ * each with its own header row.
  *
  * This script only reads records. It does not change anything.
  */
@@ -40,6 +42,10 @@ define(['N/file', 'N/log', 'N/query'],
 
         const OUTPUT_FOLDER_ID = 2077055;      // where the CSV is saved
         const GRS_PENDING_FOLDER_ID = 2736865; // never write here - the GRS import MR reads it
+
+        // NetSuite's file limit is 10 MB; stay safely under it. Bigger output is split
+        // into _part1, _part2, ... files in the same folder.
+        const MAX_FILE_BYTES = 9 * 1024 * 1024;
       
         // Column order of the SuiteQL SELECT below - keep both in sync.
         const COLUMNS = [
@@ -221,11 +227,9 @@ define(['N/file', 'N/log', 'N/query'],
             // Newest records first
             rows.sort((a, b) => Number(b.id) - Number(a.id));
 
-            const headers = COLUMNS.map((c) => c.header).concat(['ISSUE']);
-            const lines = [headers.map(csvEscape).join(',')];
-            rows.forEach((r) => {
-                lines.push(COLUMNS.map((c) => r[c.key]).concat([r.issue]).map(csvEscape).join(','));
-            });
+            const headerLine = COLUMNS.map((c) => c.header).concat(['ISSUE']).map(csvEscape).join(',');
+            const dataLines = rows.map((r) =>
+                COLUMNS.map((c) => r[c.key]).concat([r.issue]).map(csvEscape).join(','));
 
             const folderId = OUTPUT_FOLDER_ID;
             if (folderId === GRS_PENDING_FOLDER_ID) {
@@ -237,22 +241,66 @@ define(['N/file', 'N/log', 'N/query'],
                 + `${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}`
                 + `${String(now.getMinutes()).padStart(2, '0')}`;
 
-            const outFile = file.create({
-                name: `GRS_AdjMABD_Audit_${stamp}.csv`,
-                fileType: file.Type.CSV,
-                contents: '\uFEFF' + lines.join('\r\n'), // BOM so Excel reads it as UTF-8
-                folder: folderId
+            // Split into parts so no file goes over NetSuite's 10 MB limit.
+            // Every part gets the header row, so each one opens / imports on its own.
+            const parts = splitIntoParts(headerLine, dataLines, MAX_FILE_BYTES);
+            const fileIds = [];
+            parts.forEach((partLines, i) => {
+                const suffix = parts.length > 1 ? `_part${i + 1}` : '';
+                const outFile = file.create({
+                    name: `GRS_AdjMABD_Audit_${stamp}${suffix}.csv`,
+                    fileType: file.Type.CSV,
+                    contents: '﻿' + partLines.join('\r\n'), // BOM so Excel reads it as UTF-8
+                    folder: folderId
+                });
+                fileIds.push(outFile.save());
             });
-            const fileId = outFile.save();
+            const fileId = fileIds.join(', ');
 
             const byIssue = {};
             rows.forEach((r) => { byIssue[r.issue] = (byIssue[r.issue] || 0) + 1; });
 
-            log.audit('summarize - audit file created',
-                `File id ${fileId} (folder ${folderId}) | ${rows.length} record(s) with wrong Adj MABD | `
+            log.audit('summarize - audit file(s) created',
+                `${fileIds.length} file(s), id(s) ${fileId} (folder ${folderId}) | ${rows.length} record(s) with wrong Adj MABD | `
                 + Object.keys(byIssue).map((k) => `${k}: ${byIssue[k]}`).join(', '));
             log.audit('summarize', `Usage: ${summaryContext.usage} | Yields: ${summaryContext.yields}`);
         };
+
+        /**
+         * Groups CSV lines into parts whose UTF-8 size stays under maxBytes.
+         * Each part starts with the header line.
+         */
+        function splitIntoParts(headerLine, dataLines, maxBytes) {
+            const headerBytes = utf8Bytes(headerLine) + 2;
+            const parts = [];
+            let current = [headerLine];
+            let currentBytes = 3 + headerBytes; // 3 = BOM
+
+            dataLines.forEach((line) => {
+                const lineBytes = utf8Bytes(line) + 2; // + CRLF
+                if (current.length > 1 && currentBytes + lineBytes > maxBytes) {
+                    parts.push(current);
+                    current = [headerLine];
+                    currentBytes = 3 + headerBytes;
+                }
+                current.push(line);
+                currentBytes += lineBytes;
+            });
+            parts.push(current); // also covers "no rows" -> one file with just the header
+            return parts;
+        }
+
+        function utf8Bytes(str) {
+            let bytes = 0;
+            for (let i = 0; i < str.length; i++) {
+                const code = str.charCodeAt(i);
+                if (code < 0x80) bytes += 1;
+                else if (code < 0x800) bytes += 2;
+                else if (code >= 0xD800 && code <= 0xDBFF) { bytes += 4; i++; } // surrogate pair
+                else bytes += 3;
+            }
+            return bytes;
+        }
 
         function csvEscape(value) {
             const str = String(value == null ? '' : value);
