@@ -785,7 +785,7 @@ const errorFile = file.create({
 
         search.create({
           type: SAIL_RECORD_TYPE,
-          filters: [comboFilter, 'AND', ['isinactive', 'is', 'F']],
+          filters: [comboFilter, 'AND', ['isinactive', 'is', 'F'],'AND', ['custrecord_ft_sail_end_date', 'isempty', '']],
           columns: ['internalid', 'name', SAIL_POOL_DC_LIST_FIELD, SAIL_POOL_FIELD, SAIL_FUSION_WAREHOUSE_FIELD]
         }).run().each(result => {
           const sail = {
