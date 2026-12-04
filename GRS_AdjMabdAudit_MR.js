@@ -22,22 +22,24 @@
  *   EXPECTED_ADJ_MABD column, so it can be used with Import Assistant
  *   (Update, key = Internal ID, map EXPECTED_ADJ_MABD -> Adj MABD) after review.
  *
- * Script parameters (all optional):
- *   custscript_grs_adjfix_from_date  (Date)    Only records created on/after this date.
- *                                              Blank = last 3 months (same day, 3 months ago).
- *   custscript_grs_adjfix_folder     (Integer) File Cabinet folder id for the output file.
- *                                              Blank = SuiteScripts folder (-15).
- *                                              Do NOT use the GRS Pending folder.
+ * Date: set CREATED_DATE below. Only records CREATED on that one day are checked.
+ * No script parameters are used.
+ *
+ * Output folder: OUTPUT_FOLDER_ID below. Never the GRS Pending folder.
  *
  * This script only reads records. It does not change anything.
  */
-define(['N/file', 'N/log', 'N/runtime', 'N/format'],
-    (file, log, runtime, format) => {
+define(['N/file', 'N/log', 'N/query'],
+    (file, log, query) => {
 
-        const DEFAULT_OUTPUT_FOLDER_ID = 2077055; // SuiteScripts
+        // =========================================================================
+        // HARD-CODED SETTINGS - edit these
+        // =========================================================================
+        // Only records CREATED on this one day are checked, as 'YYYY-MM-DD'.
+        const CREATED_DATE = '2026-11-01';
+
+        const OUTPUT_FOLDER_ID = 2077055;      // where the CSV is saved
         const GRS_PENDING_FOLDER_ID = 2736865; // never write here - the GRS import MR reads it
-        const AUDIT_YEAR = 2026;
-        const AUDIT_MONTH = 9;
       
         // Column order of the SuiteQL SELECT below - keep both in sync.
         const COLUMNS = [
@@ -117,8 +119,8 @@ define(['N/file', 'N/log', 'N/runtime', 'N/format'],
                     FROM customrecord_ft_walmart_grs g
                     JOIN customrecord_ft_walmart_saildates_dcloc s
                           ON s.id = g.custrecord_sail_record
-                    WHERE g.created >= {{FROM_DATE}}
-                      AND g.created < {{TO_DATE}}
+                    WHERE {{DATE_FIELD}} >= {{FROM_DATE}}
+                      AND {{DATE_FIELD}} < {{TO_DATE}}
                       AND g.custrecord_ft_quedns_reqid IS NULL
                       AND g.custrecord_ft_mabd IS NOT NULL
                       AND s.custrecord_ft_wmsail_mabd IS NOT NULL
@@ -130,55 +132,47 @@ define(['N/file', 'N/log', 'N/runtime', 'N/format'],
 
         // =========================================================================
         // getInputData - run the SuiteQL query (M/R pages through all results)
+        // Only records CREATED on CREATED_DATE.
         // =========================================================================
-        // const getInputData = () => {
-        //     const script = runtime.getCurrentScript();
-        //     const fromParam = script.getParameter({ name: 'custscript_grs_adjfix_from_date' });
+        const getInputData = () => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(CREATED_DATE)) {
+                throw new Error(`CREATED_DATE must look like '2026-11-30', got '${CREATED_DATE}'`);
+            }
 
-        //     let sql;
-        //     const params = [];
-        //     if (fromParam) {
-        //         const d = fromParam instanceof Date ? fromParam
-        //             : format.parse({ value: fromParam, type: format.Type.DATE });
-        //         const mm = String(d.getMonth() + 1).padStart(2, '0');
-        //         const dd = String(d.getDate()).padStart(2, '0');
-        //         sql = SQL.replace('{{FROM_DATE}}', "TO_DATE(?, 'MM/DD/YYYY')");
-        //         params.push(`${mm}/${dd}/${d.getFullYear()}`);
-        //         log.audit('getInputData', `Records created on/after ${params[0]}`);
-        //     } else {
-        //         sql = SQL.replace('{{FROM_DATE}}', 'ADD_MONTHS(TRUNC(SYSDATE), -3)');
-        //         log.audit('getInputData', 'Records created in the last 3 months');
-        //     }
+            // Whole day: from 00:00 on CREATED_DATE up to (not including) 00:00 the next day.
+            const dateField = 'g.created';
+            const fromSql = "TO_DATE(?, 'YYYY-MM-DD')";
+            const toSql = "TO_DATE(?, 'YYYY-MM-DD') + 1";
+            const params = [CREATED_DATE, CREATED_DATE];
+            const rangeLabel = `created on ${CREATED_DATE}`;
 
-        //     return { type: 'suiteql', query: sql, params };
-        // };
+            const sql = SQL.split('{{DATE_FIELD}}').join(dateField)
+                .replace('{{FROM_DATE}}', fromSql).replace('{{TO_DATE}}', toSql);
 
-const getInputData = () => {
+            // Quick counts so a 0-record run tells you which filter removed everything.
+            try {
+                const diag = query.runSuiteQL({
+                    query: `
+                        SELECT
+                            COUNT(*) AS total_in_range,
+                            SUM(CASE WHEN g.custrecord_ft_quedns_reqid IS NULL THEN 1 ELSE 0 END) AS reqid_empty,
+                            SUM(CASE WHEN g.custrecord_ft_quedns_reqid IS NULL
+                                      AND g.custrecord_sail_record IS NOT NULL THEN 1 ELSE 0 END) AS reqid_empty_with_sail,
+                            SUM(CASE WHEN g.custrecord_ft_quedns_reqid IS NULL
+                                      AND g.custrecord_sail_record IS NOT NULL
+                                      AND g.custrecord_ft_mabd IS NOT NULL THEN 1 ELSE 0 END) AS reqid_empty_sail_mabd
+                        FROM customrecord_ft_walmart_grs g
+                        WHERE ${dateField} >= ${fromSql}
+                          AND ${dateField} < ${toSql}`,
+                    params
+                }).asMappedResults()[0];
+                log.audit('getInputData - records in range', `${rangeLabel} | ${JSON.stringify(diag)}`);
+            } catch (e) {
+                log.error('getInputData - diagnostic count failed', e.message);
+            }
 
-    const month = String(AUDIT_MONTH).padStart(2, '0');
-    const nextDate = new Date(AUDIT_YEAR, AUDIT_MONTH, 1);
-
-    const fromDate = `${AUDIT_YEAR}-${month}-01`;
-
-    const toDate = `${nextDate.getFullYear()}-${String(
-        nextDate.getMonth() + 1
-    ).padStart(2, '0')}-01`;
-
-    const sql = SQL
-        .replace('{{FROM_DATE}}', "TO_DATE(?, 'YYYY-MM-DD')")
-        .replace('{{TO_DATE}}', "TO_DATE(?, 'YYYY-MM-DD')");
-
-    log.audit('GRS Audit Month', {
-        fromDate: fromDate,
-        toDate: toDate
-    });
-
-    return {
-        type: 'suiteql',
-        query: sql,
-        params: [fromDate, toDate]
-    };
-};
+            return { type: 'suiteql', query: sql, params };
+        };
 
         // =========================================================================
         // map - one invocation per wrong record: shape the row + classify the issue
@@ -233,12 +227,9 @@ const getInputData = () => {
                 lines.push(COLUMNS.map((c) => r[c.key]).concat([r.issue]).map(csvEscape).join(','));
             });
 
-            const script = runtime.getCurrentScript();
-            let folderId = parseInt(script.getParameter({ name: 'custscript_grs_adjfix_folder' }), 10)
-                || DEFAULT_OUTPUT_FOLDER_ID;
+            const folderId = OUTPUT_FOLDER_ID;
             if (folderId === GRS_PENDING_FOLDER_ID) {
-                log.error('summarize', 'Output folder is the GRS Pending folder - using SuiteScripts instead');
-                folderId = DEFAULT_OUTPUT_FOLDER_ID;
+                throw new Error('OUTPUT_FOLDER_ID is the GRS Pending folder - pick another folder');
             }
 
             const now = new Date();
@@ -249,7 +240,7 @@ const getInputData = () => {
             const outFile = file.create({
                 name: `GRS_AdjMABD_Audit_${stamp}.csv`,
                 fileType: file.Type.CSV,
-                contents: '﻿' + lines.join('\r\n'), // BOM so Excel reads it as UTF-8
+                contents: '\uFEFF' + lines.join('\r\n'), // BOM so Excel reads it as UTF-8
                 folder: folderId
             });
             const fileId = outFile.save();
