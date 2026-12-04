@@ -1,0 +1,245 @@
+/**
+ * @NApiVersion 2.1
+ * @NScriptType MapReduceScript
+ * @NModuleScope SameAccount
+ *
+ * GRS_AdjMabdAudit_MR.js
+ *
+ * Purpose:
+ *   Finds customrecord_ft_walmart_grs records whose Adjusted MABD (custrecord_ft_adj_mabd)
+ *   does not match what the linked Sail record (custrecord_sail_record ->
+ *   customrecord_ft_walmart_saildates_dcloc.custrecord_ft_wmsail_mabd) says it should be,
+ *   and writes them to a CSV file (opens in Excel) in the File Cabinet.
+ *   Only records with an EMPTY custrecord_ft_quedns_reqid are included.
+ *
+ *   Expected Adj MABD uses the same rule as GRS_CSVProcessing_MR.js:
+ *     Sail MABD day 1=Sun ... 7=Sat -> target weekday
+ *     MABD on target day            -> same date
+ *     MABD 1-4 days after target    -> previous target day
+ *     MABD 5-6 days after target    -> next target day
+ *
+ *   The CSV's first column is the record Internal ID and it has an
+ *   EXPECTED_ADJ_MABD column, so it can be used with Import Assistant
+ *   (Update, key = Internal ID, map EXPECTED_ADJ_MABD -> Adj MABD) after review.
+ *
+ * Script parameters (all optional):
+ *   custscript_grs_adjfix_from_date  (Date)    Only records created on/after this date.
+ *                                              Blank = last 3 months (same day, 3 months ago).
+ *   custscript_grs_adjfix_folder     (Integer) File Cabinet folder id for the output file.
+ *                                              Blank = SuiteScripts folder (-15).
+ *                                              Do NOT use the GRS Pending folder.
+ *
+ * This script only reads records. It does not change anything.
+ */
+define(['N/file', 'N/log', 'N/runtime', 'N/format'],
+    (file, log, runtime, format) => {
+
+        const DEFAULT_OUTPUT_FOLDER_ID = -15; // SuiteScripts
+        const GRS_PENDING_FOLDER_ID = 2736865; // never write here - the GRS import MR reads it
+
+        // Column order of the SuiteQL SELECT below - keep both in sync.
+        const COLUMNS = [
+            { key: 'id',               header: 'INTERNAL_ID' },
+            { key: 'name',             header: 'NAME' },
+            { key: 'externalid',       header: 'EXTERNAL_ID' },
+            { key: 'created',          header: 'CREATED' },
+            { key: 'record_type',      header: 'APPOINTMENT_RECORD_TYPE' },
+            { key: 'isinactive',       header: 'INACTIVE' },
+            { key: 'customer',         header: 'CUSTOMER' },
+            { key: 'vendor_number',    header: 'VENDOR_NUMBER' },
+            { key: 'dc',               header: 'DC' },
+            { key: 'pool',             header: 'POOL' },
+            { key: 'po_numbers',       header: 'PO_NUMBERS' },
+            { key: 'sail_id',          header: 'SAIL_ID' },
+            { key: 'sail_name',        header: 'SAIL_NAME' },
+            { key: 'sail_mabd',        header: 'SAIL_MABD_DAY' },
+            { key: 'sail_mabd_text',   header: 'SAIL_MABD_DAY_TEXT' },
+            { key: 'mabd',             header: 'MABD' },
+            { key: 'mabd_day',         header: 'MABD_WEEKDAY' },
+            { key: 'adj_saved',        header: 'CURRENT_ADJ_MABD' },
+            { key: 'adj_saved_day',    header: 'CURRENT_ADJ_WEEKDAY' },
+            { key: 'adj_expected',     header: 'EXPECTED_ADJ_MABD' },
+            { key: 'adj_expected_day', header: 'EXPECTED_ADJ_WEEKDAY' }
+        ];
+
+        // Inner: join + weekday offset. Middle: expected date. Outer: format + filter mismatches.
+        const SQL = `
+            SELECT
+                y.id,
+                y.name,
+                y.externalid,
+                TO_CHAR(y.created, 'MM/DD/YYYY HH24:MI')      AS created,
+                y.record_type,
+                y.isinactive,
+                y.customer,
+                y.vendor_number,
+                y.dc,
+                y.pool,
+                y.po_numbers,
+                y.sail_id,
+                y.sail_name,
+                y.sail_mabd,
+                y.sail_mabd_text,
+                TO_CHAR(y.mabd, 'MM/DD/YYYY')                 AS mabd,
+                TO_CHAR(y.mabd, 'Dy')                         AS mabd_day,
+                TO_CHAR(y.adj_saved, 'MM/DD/YYYY')            AS adj_saved,
+                TO_CHAR(y.adj_saved, 'Dy')                    AS adj_saved_day,
+                TO_CHAR(y.adj_expected, 'MM/DD/YYYY')         AS adj_expected,
+                TO_CHAR(y.adj_expected, 'Dy')                 AS adj_expected_day
+            FROM (
+                SELECT
+                    x.*,
+                    CASE WHEN x.off <= 4 THEN TRUNC(x.mabd) - x.off
+                         ELSE TRUNC(x.mabd) + (7 - x.off) END AS adj_expected
+                FROM (
+                    SELECT
+                        g.id,
+                        g.name,
+                        g.externalid,
+                        g.created,
+                        BUILTIN.DF(g.custrecord_appointment_record_type) AS record_type,
+                        g.isinactive,
+                        BUILTIN.DF(g.custrecord_ft_vendor)  AS customer,
+                        g.custrecord_ft_vendor_number       AS vendor_number,
+                        BUILTIN.DF(g.custrecord_ft_dc)      AS dc,
+                        BUILTIN.DF(g.custrecord_ft_pool)    AS pool,
+                        g.custrecord_po_numbers             AS po_numbers,
+                        s.id                                AS sail_id,
+                        s.name                              AS sail_name,
+                        s.custrecord_ft_wmsail_mabd         AS sail_mabd,
+                        BUILTIN.DF(s.custrecord_ft_wmsail_mabd) AS sail_mabd_text,
+                        g.custrecord_ft_mabd                AS mabd,
+                        g.custrecord_ft_adj_mabd            AS adj_saved,
+                        MOD( (TRUNC(g.custrecord_ft_mabd) - TO_DATE('1899-12-31', 'YYYY-MM-DD'))
+                             - (TO_NUMBER(s.custrecord_ft_wmsail_mabd) - 1) + 7, 7) AS off
+                    FROM customrecord_ft_walmart_grs g
+                    JOIN customrecord_ft_walmart_saildates_dcloc s
+                          ON s.id = g.custrecord_sail_record
+                    WHERE g.created >= {{FROM_DATE}}
+                      AND g.custrecord_ft_quedns_reqid IS NULL
+                      AND g.custrecord_ft_mabd IS NOT NULL
+                      AND s.custrecord_ft_wmsail_mabd IS NOT NULL
+                ) x
+            ) y
+            WHERE y.adj_saved IS NULL
+               OR TRUNC(y.adj_saved) <> y.adj_expected
+        `;
+
+        // =========================================================================
+        // getInputData - run the SuiteQL query (M/R pages through all results)
+        // =========================================================================
+        const getInputData = () => {
+            const script = runtime.getCurrentScript();
+            const fromParam = script.getParameter({ name: 'custscript_grs_adjfix_from_date' });
+
+            let sql;
+            const params = [];
+            if (fromParam) {
+                const d = fromParam instanceof Date ? fromParam
+                    : format.parse({ value: fromParam, type: format.Type.DATE });
+                const mm = String(d.getMonth() + 1).padStart(2, '0');
+                const dd = String(d.getDate()).padStart(2, '0');
+                sql = SQL.replace('{{FROM_DATE}}', "TO_DATE(?, 'MM/DD/YYYY')");
+                params.push(`${mm}/${dd}/${d.getFullYear()}`);
+                log.audit('getInputData', `Records created on/after ${params[0]}`);
+            } else {
+                sql = SQL.replace('{{FROM_DATE}}', 'ADD_MONTHS(TRUNC(SYSDATE), -3)');
+                log.audit('getInputData', 'Records created in the last 3 months');
+            }
+
+            return { type: 'suiteql', query: sql, params };
+        };
+
+        // =========================================================================
+        // map - one invocation per wrong record: shape the row + classify the issue
+        // =========================================================================
+        const map = (mapContext) => {
+            const values = JSON.parse(mapContext.value).values;
+
+            const row = {};
+            COLUMNS.forEach((c, i) => { row[c.key] = values[i] == null ? '' : values[i]; });
+
+            if (!row.adj_saved) {
+                row.issue = 'ADJ MABD MISSING';
+            } else if (row.adj_saved_day !== row.adj_expected_day) {
+                row.issue = 'WRONG WEEKDAY';
+            } else {
+                row.issue = 'WRONG WEEK';
+            }
+
+            mapContext.write({ key: String(row.id), value: JSON.stringify(row) });
+        };
+
+        // Pass-through so summarize gets every row from summaryContext.output.
+        const reduce = (reduceContext) => {
+            reduceContext.write({ key: reduceContext.key, value: reduceContext.values[0] });
+        };
+
+        // =========================================================================
+        // summarize - build the CSV and save it
+        // =========================================================================
+        const summarize = (summaryContext) => {
+            summaryContext.mapSummary.errors.iterator().each((key, error) => {
+                log.error(`Map error on key ${key}`, error);
+                return true;
+            });
+            summaryContext.reduceSummary.errors.iterator().each((key, error) => {
+                log.error(`Reduce error on key ${key}`, error);
+                return true;
+            });
+
+            const rows = [];
+            summaryContext.output.iterator().each((key, value) => {
+                rows.push(JSON.parse(value));
+                return true;
+            });
+
+            // Newest records first
+            rows.sort((a, b) => Number(b.id) - Number(a.id));
+
+            const headers = COLUMNS.map((c) => c.header).concat(['ISSUE']);
+            const lines = [headers.map(csvEscape).join(',')];
+            rows.forEach((r) => {
+                lines.push(COLUMNS.map((c) => r[c.key]).concat([r.issue]).map(csvEscape).join(','));
+            });
+
+            const script = runtime.getCurrentScript();
+            let folderId = parseInt(script.getParameter({ name: 'custscript_grs_adjfix_folder' }), 10)
+                || DEFAULT_OUTPUT_FOLDER_ID;
+            if (folderId === GRS_PENDING_FOLDER_ID) {
+                log.error('summarize', 'Output folder is the GRS Pending folder - using SuiteScripts instead');
+                folderId = DEFAULT_OUTPUT_FOLDER_ID;
+            }
+
+            const now = new Date();
+            const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`
+                + `${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}`
+                + `${String(now.getMinutes()).padStart(2, '0')}`;
+
+            const outFile = file.create({
+                name: `GRS_AdjMABD_Audit_${stamp}.csv`,
+                fileType: file.Type.CSV,
+                contents: '﻿' + lines.join('\r\n'), // BOM so Excel reads it as UTF-8
+                folder: folderId
+            });
+            const fileId = outFile.save();
+
+            const byIssue = {};
+            rows.forEach((r) => { byIssue[r.issue] = (byIssue[r.issue] || 0) + 1; });
+
+            log.audit('summarize - audit file created',
+                `File id ${fileId} (folder ${folderId}) | ${rows.length} record(s) with wrong Adj MABD | `
+                + Object.keys(byIssue).map((k) => `${k}: ${byIssue[k]}`).join(', '));
+            log.audit('summarize', `Usage: ${summaryContext.usage} | Yields: ${summaryContext.yields}`);
+        };
+
+        function csvEscape(value) {
+            const str = String(value == null ? '' : value);
+            if (/[",\r\n]/.test(str)) {
+                return `"${str.replace(/"/g, '""')}"`;
+            }
+            return str;
+        }
+
+        return { getInputData, map, reduce, summarize };
+    });
