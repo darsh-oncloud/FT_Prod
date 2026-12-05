@@ -27,6 +27,8 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
   const SAIL_POOL_DC_LIST_FIELD = 'custrecord_pool_and_dc_combos';      // multiselect, display text = POOL_DC
   const SAIL_POOL_FIELD = 'custrecord_ft_walmart_pool';                 // -> Pool Mapping record
   const SAIL_FUSION_WAREHOUSE_FIELD = 'custrecord_ft_wmsail_fusion_warehouse'; // -> GRS location
+  const SAIL_MABD_DOW_FIELD = 'custrecord_ft_wmsail_mabd';             // MABD day 1=Sun ... 7=Sat
+  const DEFAULT_MABD_DOW = 5;                                           // Friday, when the Sail has no MABD day
   const SAIL_SEARCH_CHUNK_SIZE = 25;
   const sailByComboCache = {};                                          // "POOL_DC" -> sail object or null
 
@@ -173,6 +175,7 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
               custrecord_ft_dc_id: dcHit ? dcHit.id : '',
               sail_id: sail ? sail.id : '',
               sail_location: sail ? (sail.fusionWarehouse || '') : '',
+              sail_mabd_dow: (sail && sail.mabdDow !== null && sail.mabdDow !== undefined) ? sail.mabdDow : null,
               custrecord_ft_truck: cols[2],
               name: cols[3],
               custrecord_ft_vendor_number: cols[4],
@@ -270,7 +273,15 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
     const extId = built.extId;
     const values = built.values;
 
-    const existingId = findByExternalId(extId);
+    let existingId = findByExternalId(extId);
+
+    // Not found under the new External ID -> look for a record created by the old
+    // always-Friday logic. If found, update it (incl. External ID) instead of creating a duplicate.
+    let fixExternalId = false;
+    if (!existingId && built.legacyExtId && built.legacyExtId !== extId) {
+      existingId = findByExternalId(built.legacyExtId);
+      if (existingId) fixExternalId = true;
+    }
 
     // ---- CREATE ----
     if (!existingId) {
@@ -300,6 +311,11 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
         }
       });
 
+    if (fixExternalId) {
+      changes.push({ field: 'externalid', from: built.legacyExtId, to: extId });
+      rec.setValue('externalid', extId);
+    }
+
     // List fields: compare by display text (e.g. "2" vs "2")
     TEXT_COMPARE_FIELDS.forEach(f => {
       const oldT = String(rec.getText(f) || '').trim();
@@ -327,11 +343,16 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
 
     let mabd = null;
     let adjMabd = null;
+    let legacyAdjMabd = null;
     if (row.custrecord_ft_mabd) {
       const p = row.custrecord_ft_mabd.split('-');
       mabd = new Date(p[0], p[1] - 1, p[2]);
       if (isNaN(mabd.getTime())) throw new Error('Invalid MABD date: ' + row.custrecord_ft_mabd);
-      adjMabd = getAdjustedFriday(row.custrecord_ft_mabd) || null;
+      const targetDow = (row.sail_mabd_dow !== null && row.sail_mabd_dow !== undefined)
+        ? row.sail_mabd_dow : DEFAULT_MABD_DOW;
+      adjMabd = getAdjustedMabd(row.custrecord_ft_mabd, targetDow) || null;
+      // Old (always-Friday) adjusted date - only used to find records created before this fix
+      legacyAdjMabd = getAdjustedMabd(row.custrecord_ft_mabd, DEFAULT_MABD_DOW) || null;
     }
 
     // Location: Fusion Warehouse from the matched Sail record (same as Script 2).
@@ -374,12 +395,19 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
       row.custrecord_ft_item_number + '_' +
       (adjMabd ? ymd(adjMabd) : '');
 
+    // External ID the old always-Friday logic would have produced (same as extId
+    // when the Sail MABD day is Friday). Used to find and fix records made before.
+    const legacyExtId = row.custrecord_ft_vendor_number + '_' +
+      row.name + '_' +
+      row.custrecord_ft_item_number + '_' +
+      (legacyAdjMabd ? ymd(legacyAdjMabd) : '');
+
     // Display text for list fields compared by text on update
     const texts = {
       custrecord_ft_twovsthree_week_category: row.mapping.weeksText || ''
     };
 
-    return { extId, values, texts };
+    return { extId, legacyExtId, values, texts };
   }
 
   // Returns internal id of existing record with this external id, or null
@@ -786,14 +814,19 @@ const errorFile = file.create({
         search.create({
           type: SAIL_RECORD_TYPE,
           filters: [comboFilter, 'AND', ['isinactive', 'is', 'F'],'AND', ['custrecord_ft_sail_end_date', 'isempty', '']],
-          columns: ['internalid', 'name', SAIL_POOL_DC_LIST_FIELD, SAIL_POOL_FIELD, SAIL_FUSION_WAREHOUSE_FIELD]
+          columns: ['internalid', 'name', SAIL_POOL_DC_LIST_FIELD, SAIL_POOL_FIELD, SAIL_FUSION_WAREHOUSE_FIELD, SAIL_MABD_DOW_FIELD]
         }).run().each(result => {
           const sail = {
             id: result.id,
             name: String(result.getValue('name') || '').trim(),
             poolId: result.getValue(SAIL_POOL_FIELD) || '',
-            fusionWarehouse: result.getValue(SAIL_FUSION_WAREHOUSE_FIELD) || ''
+            fusionWarehouse: result.getValue(SAIL_FUSION_WAREHOUSE_FIELD) || '',
+            mabdDow: readSailMabdDow(result)
           };
+          if (sail.mabdDow === null) {
+            log.audit('Sail lookup - MABD day not set/recognised',
+              'Sail ' + sail.id + ' (' + sail.name + ') - Adjusted MABD defaults to Friday');
+          }
           parsePoolDcTokens(result.getText(SAIL_POOL_DC_LIST_FIELD)).forEach(token => {
             if (!uncachedSet[token]) return;
             const existing = sailByComboCache[token];
@@ -844,23 +877,42 @@ const errorFile = file.create({
     return result;
   }
 
-  function getAdjustedFriday(date) {
-    date = date.split('-');
-    const d = new Date(date[0], date[1] - 1, date[2]);
-    const dow = d.getDay(); // 0=Sun ... 5=Fri ... 6=Sat
-    if (dow === 5) return d;
-
-    // Sat/Sun/Mon/Tue -> prior Friday
-    if (dow === 6 || dow === 0 || dow === 1 || dow === 2) {
-      const back = ((dow - 5 + 7) % 7) || 7;
-      d.setDate(d.getDate() - back);
-      return d;
-    }
-
-    // Wed/Thu -> next Friday
-    const forward = (5 - dow + 7) % 7;
-    d.setDate(d.getDate() + (forward === 0 ? 7 : forward));
+  /**
+   * Moves a yyyy-mm-dd MABD to the Sail MABD weekday (targetDow: 0=Sun ... 6=Sat):
+   *   already on that day        -> same date
+   *   1-4 days after that day    -> previous one
+   *   5-6 days after that day    -> next one
+   * With targetDow = 5 this is exactly the old Friday rule
+   * (Sat/Sun/Mon/Tue -> prior Friday, Wed/Thu -> next Friday).
+   */
+  function getAdjustedMabd(dateStr, targetDow) {
+    const p = String(dateStr || '').split('-');
+    const d = new Date(p[0], p[1] - 1, p[2]);
+    if (isNaN(d.getTime())) return null;
+    const offset = (d.getDay() - targetDow + 7) % 7;
+    if (offset === 0) return d;
+    if (offset <= 4) d.setDate(d.getDate() - offset);
+    else d.setDate(d.getDate() + (7 - offset));
     return d;
+  }
+
+  // Sail custrecord_ft_wmsail_mabd -> JS weekday (0=Sun ... 6=Sat), or null.
+  // Accepts "7" (1=Sun ... 7=Sat) or a day name ("Saturday"); prefers the display text
+  // in case the field is a list whose internal ids differ from the day number.
+  function readSailMabdDow(result) {
+    let text = null;
+    try { text = result.getText(SAIL_MABD_DOW_FIELD); } catch (e) { text = null; }
+    return sailMabdToJsDow(text) !== null ? sailMabdToJsDow(text)
+      : sailMabdToJsDow(result.getValue(SAIL_MABD_DOW_FIELD));
+  }
+
+  function sailMabdToJsDow(v) {
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    if (!s) return null;
+    const byName = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].findIndex(d => s.indexOf(d) === 0);
+    if (byName !== -1) return byName;
+    const n = parseInt(s, 10);
+    return (n >= 1 && n <= 7) ? n - 1 : null;
   }
 
   function ymd(d) {
