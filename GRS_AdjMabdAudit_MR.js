@@ -1,17 +1,26 @@
 /**
  * @NApiVersion 2.1
  * @NScriptType MapReduceScript
- *
- * Moves up to 50 files per run from the Processed folder back to the Pending folder.
- * Files come from the saved search customsearch_walmart_pending_files.
  */
 define(['N/search', 'N/file', 'N/log'], (search, file, log) => {
 
     const SEARCH_ID = 'customsearch_walmart_pending_files';
     const PENDING_FOLDER_ID = 1943095;
     const BATCH_SIZE = 50;
+    const MAX_PENDING_FILES = 50; // if Pending has more than this, don't move anything
 
     const getInputData = () => {
+        // Skip this run if Pending already has more than 50 files
+        const pendingCount = search.create({
+            type: 'file',
+            filters: [['folder', 'anyof', PENDING_FOLDER_ID]]
+        }).runPaged().count;
+
+        if (pendingCount > MAX_PENDING_FILES) {
+            log.audit('Skipped', `Pending folder has ${pendingCount} file(s) (more than ${MAX_PENDING_FILES}) - nothing moved this run`);
+            return [];
+        }
+
         const results = search.load({ id: SEARCH_ID }).run().getRange({ start: 0, end: BATCH_SIZE });
         const fileIds = results.map((r) => r.id);
         log.audit('getInputData', `${fileIds.length} file(s) to move`);
