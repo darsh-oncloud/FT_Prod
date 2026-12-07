@@ -21,7 +21,9 @@ define(['N/file', 'N/search', 'N/record', 'N/runtime', 'N/log'], function (file,
         CUST_REF_RECORD_TYPE: 'customrecord_ft_cust_references',
         CUST_REF_QUALIFIER_SID: 1,                            // custrecord_ft_cr_qualifier internal id for "SID"
         CUST_REF_QUALIFIER_PO: 2,                             // custrecord_ft_cr_qualifier internal id for "PO Number"
-        CUST_REF_QUALIFIER_CT: 4
+        CUST_REF_QUALIFIER_CT: 4,
+        CUST_REF_QUALIFIER_CRN: 5,                            // "Customer Reference Number"
+        CUST_REF_QUALIFIER_DEP: 6                             // "Depositor Order Number"
     };
 
     // Helper: Return every file sitting inside a given cabinet folder
@@ -1192,6 +1194,17 @@ if (plan.includeSynapse) {
                 if (contractType) {
                    createCustomerReferenceRecord(soId, CONFIG.CUST_REF_QUALIFIER_CT, contractType);
                 }
+
+                // ---- NEW: DEP and CRN reference records ----
+                const depValue = String(firstRow['DEP - OPTIONAL'] || '').trim();
+                if (depValue) {
+                    createCustomerReferenceRecord(soId, CONFIG.CUST_REF_QUALIFIER_DEP, depValue);
+                }
+
+                const crnValue = String(firstRow['CRN - OPTIONAL'] || '').trim();
+                if (crnValue) {
+                    createCustomerReferenceRecord(soId, CONFIG.CUST_REF_QUALIFIER_CRN, crnValue);
+                }              
             }
 
 
