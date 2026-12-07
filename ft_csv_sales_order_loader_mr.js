@@ -779,11 +779,15 @@ customerSearchObj.run().each(function(result){
         if (inboundOutbound === 1) { // Inbound
             if (deliverDateVal) {
                 soRec.setValue({ fieldId: 'custbody_ft_wh_appt_date', value: deliverDateVal });
+                soRec.setValue({ fieldId: 'custbody_ft_shipdate', value: deliverDateVal });
+
                 log.debug('Set Warehouse Appt Date (Inbound)', deliverDateVal);
             }
         } else { // Outbound
             if (shipDateVal) {
                 soRec.setValue({ fieldId: 'custbody_ft_wh_appt_date', value: shipDateVal });
+                soRec.setValue({ fieldId: 'custbody_ft_shipdate', value: shipDateVal });
+
                 log.debug('Set Warehouse Appt Date (Outbound)', shipDateVal);
             }
         }
@@ -1256,6 +1260,9 @@ if (plan.includeSynapse) {
             let header = null;
             let lineIndex = 0;
             let emittedCount = 0;
+            let recordBuffer = '';
+            let recordInQuotes = false;
+            let recordStartLine = 0;
 
             iterator.each(function (lineObj) {
                 lineIndex++;
@@ -1266,15 +1273,34 @@ if (plan.includeSynapse) {
                     lineText = lineText.substring(1);
                 }
 
-                if (!lineText || lineText.trim() === '') {
+                // A physical line may be only part of a quoted CSV record.
+                // Keep quote state across lines so address newlines do not detach
+                // the item columns from their SID. Doubled quotes are literal quotes.
+                if (!recordInQuotes && (!lineText || lineText.trim() === '')) {
                     return true;
                 }
+                if (recordInQuotes) {
+                    recordBuffer += '\n' + lineText;
+                } else {
+                    recordBuffer = lineText;
+                    recordStartLine = lineIndex;
+                }
+                for (let i = 0; i < lineText.length; i++) {
+                    if (lineText[i] === '"') {
+                        if (recordInQuotes && lineText[i + 1] === '"') {
+                            i++;
+                        } else {
+                            recordInQuotes = !recordInQuotes;
+                        }
+                    }
+                }
+                if (recordInQuotes) return true;
 
-                // Parse the line columns
-                const columns = parseCsvLine(lineText);
+                const columns = parseCsvLine(recordBuffer);
+                recordBuffer = '';
 
-                // Row 1: Header Definitions
-                if (lineIndex === 1) {
+                // First complete CSV record: Header Definitions
+                if (header === null) {
                     header = columns.map(c => c.trim());
                     log.audit('CSV Header Parsed', {
                         fileId: fileId,
@@ -1316,7 +1342,11 @@ if (plan.includeSynapse) {
                 return true;
             });
 
-            log.audit('File processing complete', `Processed ${lineIndex} lines in ${fileName}. Emitted ${emittedCount} rows.`);
+            if (recordInQuotes) {
+                throw new Error(`Unclosed quoted CSV field starting at physical line ${recordStartLine} in ${fileName}.`);
+            }
+
+            log.audit('File processing complete', `Processed ${lineIndex} physical lines in ${fileName}. Emitted ${emittedCount} complete CSV rows.`);
 
             // SUCCESS -> Processed Files
             moveFile(fileId, CONFIG.PROCESSED_FOLDER_ID);
