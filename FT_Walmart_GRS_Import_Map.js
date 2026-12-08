@@ -14,7 +14,7 @@ define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
   const SEND_EMAIL_IN_DRY_RUN = false; // set true if you also want the email during dry run
 
   const FOLDER_ID = 1943095;
-  const PROCESSED_FOLDER_ID = 1943096;
+  const PROCESSED_FOLDER_ID = 2867611;
   const ERROR_FOLDER_ID = 2814808; 
   const RECORD_TYPE = 'customrecord_ft_walmart_grs';
   const LOCATION_MASTER_TYPE = 'customrecord_ft_location_master';
