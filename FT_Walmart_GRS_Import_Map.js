@@ -2,8 +2,8 @@
 * @NApiVersion 2.1
 * @NScriptType MapReduceScript
 */
-define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email', 'N/runtime'],
-(search, file, record, log, email, runtime) => {
+define(['N/search', 'N/file', 'N/record', 'N/log', 'N/email'],
+(search, file, record, log, email) => {
 
   // ---------------------------------------------------------------------------
   // DRY RUN SWITCH
